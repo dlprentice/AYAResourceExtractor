@@ -1,8 +1,31 @@
 #using <mscorlib.dll>
 
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <vector>
+
 #include "DDSreader.h"
 
 using namespace System;
+
+namespace
+{
+    struct ImageGuard
+    {
+        Image* ptr;
+
+        explicit ImageGuard(Image* image) : ptr(image) {}
+        ~ImageGuard()
+        {
+            delete ptr;
+        }
+
+        ImageGuard(const ImageGuard&) = delete;
+        ImageGuard& operator=(const ImageGuard&) = delete;
+    };
+}
 
 //
 // CLR C++ wrapper class to uncompress a DDS texture
@@ -15,15 +38,23 @@ public:
 
     int Uncompress(array<Byte>^ input, int length, array<Byte>^ output, int% width, int% height)
     {
-
-        std::vector<uint8_t> newdata;
-
-        for (int i = 0; i < length; i++)
+        if (input == nullptr || output == nullptr || length <= 0 || length > input->Length)
         {
-            newdata.push_back((uint8_t) input[i]);
+            width = 0;
+            height = 0;
+            return 0;
         }
-       
-        Image* image = read_dds(newdata);
+
+        const std::size_t inputBytes = static_cast<std::size_t>(length);
+        std::vector<uint8_t> newdata(inputBytes);
+        {
+            cli::pin_ptr<Byte> pinnedInput = &input[0];
+            const Byte* src = pinnedInput;
+            std::memcpy(newdata.data(), src, inputBytes);
+        }
+
+        ImageGuard imageGuard(read_dds(newdata));
+        Image* image = imageGuard.ptr;
         if (image == nullptr || image->data.empty() || image->width <= 0 || image->height <= 0)
         {
             width = 0;
@@ -31,17 +62,35 @@ public:
             return 0;
         }
 
-        int pixelBytes = image->width * image->height * 4;
-        if (output == nullptr || output->Length < pixelBytes)
+        const std::size_t w = static_cast<std::size_t>(image->width);
+        const std::size_t h = static_cast<std::size_t>(image->height);
+        const std::size_t maxPixels = static_cast<std::size_t>((std::numeric_limits<int>::max)()) / 4;
+        if (w > maxPixels || h > maxPixels / w)
+        {
+            width = 0;
+            height = 0;
+            return 0;
+        }
+
+        const std::size_t pixelBytes = w * h * 4;
+        if (image->data.size() < pixelBytes)
+        {
+            width = 0;
+            height = 0;
+            return 0;
+        }
+
+        if (output->Length < 0 || static_cast<std::size_t>(output->Length) < pixelBytes)
         {
             width = image->width;
             height = image->height;
             return 0;
         }
 
-        for (int i = 0; i < pixelBytes; i++)
         {
-            output[i] = image->data[i];
+            cli::pin_ptr<Byte> pinnedOutput = &output[0];
+            Byte* dst = pinnedOutput;
+            std::memcpy(dst, image->data.data(), pixelBytes);
         }
 
         width = image->width;
